@@ -1,8 +1,26 @@
 User-agent: *
 Allow: /
+Allow: /propiedades
+Allow: /propiedades/caba/
+Allow: /propiedad/
+Allow: /profesionales
+Allow: /profesional/
+Allow: /fundadores
+Allow: /planes
+Allow: /legal/
+
 Disallow: /admin
 Disallow: /panel
 Disallow: /crm
 Disallow: /perfil-profesional
 Disallow: /oportunidades
 Disallow: /propuestas
+Disallow: /mis-propiedades
+Disallow: /mi-plan
+Disallow: /publicar
+Disallow: /ingresar
+Disallow: /registro
+Disallow: /favoritos
+Disallow: /api/
+
+Sitemap: https://proptrust.com.ar/sitemap.xml

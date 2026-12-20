@@ -1,77 +1,1168 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    function signedIn(){ return request.auth != null; }
-    function isOwner(userId){ return signedIn() && request.auth.uid == userId; }
-    function userDoc(){ return get(/databases/$(database)/documents/users/$(request.auth.uid)); }
-    function hasRole(roles){ return signedIn() && userDoc().data.role in roles; }
-    function isAdmin(){ return hasRole(['ADMIN','SUPER_ADMIN']); }
-    function selfAssignableRole(role){ return role in ['BUYER','OWNER','AGENT','AGENCY']; }
-    function propertyDoc(propertyId){ return get(/databases/$(database)/documents/properties/$(propertyId)); }
-    function ownsTargetProperty(propertyId){ return signedIn() && propertyDoc(propertyId).data.ownerId == request.auth.uid; }
-    function proposalStatusOnlyChanged(){ return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','updatedAt']); }
-    function leadStageOnlyChanged(){ return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stage','updatedAt']); }
-    function visitStatusOnlyChanged(){ return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','updatedAt']); }
-    function transactionDoc(id){ return get(/databases/$(database)/documents/transactions/$(id)); }
-    function professionalUserFieldsOnlyChanged(){ return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName','bio','city','neighborhoods','licenseNumber','licenseJurisdiction','publicEmail','publicPhone','website','logoUrl','yearsExperience','verificationStatus','verificationRequestedAt','updatedAt']); }
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users/{userId}
+    //   - id: string (required, immutable, == userId)
+    //   - email: string (required, immutable by client, <= 254 chars)
+    //   - displayName: string (required, 1..120 chars)
+    //   - role: string (required, 'BUYER'|'OWNER'|'AGENT'|'AGENCY'; immutable after onboardingCompleted == true; ADMIN/SUPER_ADMIN server-only)
+    //   - photoURL: string|null (optional, http(s) URL <= 1000 chars)
+    //   - onboardingCompleted: bool (optional)
+    //   - acceptedTermsAt: timestamp|null (optional)
+    //   - acceptedPrivacyAt: timestamp|null (optional)
+    //   - privacyVersion: string|null (optional, <= 40 chars)
+    //   - plan: string (server-controlled; on create only 'owner_free' if present)
+    //   - subscriptionStatus: string (server-controlled; on create only 'none' if present)
+    //   - founderStatus: string (server-controlled; on create only 'none' if present)
+    //   - createdAt: timestamp (optional, immutable)
+    //   - updatedAt: timestamp (optional)
+    //
+    // Collection: agencies/{agencyId}
+    //   - ownerId: string (required, immutable, == creator uid with role AGENCY)
+    //   - name: string (required, 2..120 chars)
+    //   - memberIds: list<string> (required, 1..50 items, must contain ownerId)
+    //   - city: string|null (optional, <= 80 chars)
+    //   - createdAt: timestamp (optional, immutable)
+    //   - updatedAt: timestamp (optional)
+    //
+    // Collection: properties/{propertyId} (PUBLIC-SAFE ONLY — no address/PII)
+    //   - ownerId: string (required, immutable, == creator uid)
+    //   - agencyId: string|null (optional, immutable, creator must be agency member)
+    //   - title: string (required, 5..160 chars)
+    //   - description: string (required, <= 4000 chars)
+    //   - operation: string (required, 'sale'|'rent'|'temporary')
+    //   - status: string (required, create: 'draft'|'published'; update: 'draft'|'published'|'paused'|'reserved'|'closed')
+    //   - currency: string (required, 'USD'|'ARS')
+    //   - price: number (required, > 0 && <= 10000000000)
+    //   - neighborhood: string (required, 2..80 chars)
+    //   - neighborhoodSlug: string|null (optional, <= 100 chars)
+    //   - city: string (required, 2..80 chars)
+    //   - publicZoneLabel: string|null (optional, <= 140 chars)
+    //   - rooms: int (required, 1..30)
+    //   - bedrooms: int (required, 0..20)
+    //   - bathrooms: int (required, 0..20)
+    //   - areaM2: number (required, 8..50000)
+    //   - expenses: number|null (optional, 0..100000000)
+    //   - propertyType: string (required, 1..60 chars)
+    //   - amenities: list<string> (required, <= 30 items)
+    //   - acceptsAgencyProposals: bool (required)
+    //   - imageUrls: list<string> (required, <= 20 items)
+    //   - propertyScore: number|null (server-controlled; null on create, immutable by client)
+    //   - propertyScoreVersion: string|null (server-controlled; null on create, immutable by client)
+    //   - verified: bool (server-controlled; false on create, immutable by client)
+    //   - featured: bool (server-controlled; false on create, immutable by client)
+    //   - createdAt: timestamp (optional, immutable)
+    //   - updatedAt: timestamp (optional)
+    //
+    // Collection: propertyPrivate/{propertyId} (PRIVATE address, contact, notes)
+    //   - ownerId: string (required, immutable, == creator uid)
+    //   - agencyId: string|null (optional, immutable)
+    //   - propertyId: string (required, immutable, == document ID)
+    //   - exactAddress: string|null (optional, <= 240 chars)
+    //   - floorUnit: string|null (optional, <= 80 chars)
+    //   - ownerPhone: string|null (optional, <= 40 chars)
+    //   - ownerEmail: string|null (optional, <= 254 chars)
+    //   - privateNotes: string|null (optional, <= 2000 chars)
+    //   - createdAt: timestamp (optional, immutable)
+    //   - updatedAt: timestamp (optional)
+    //
+    // Collection: professionals/{professionalId} (Document ID == userId)
+    //   - userId: string (required, immutable, == professionalId)
+    //   - displayName: string (required, 1..120 chars)
+    //   - professionalType: string (required, immutable, 'AGENT'|'AGENCY' matching users/{uid}.role)
+    //   - bio: string (required, <= 2000 chars)
+    //   - city: string (required, 1..80 chars)
+    //   - neighborhoods: list<string> (required, <= 25 items)
+    //   - licenseNumber, licenseJurisdiction, publicEmail, publicPhone, website, logoUrl, yearsExperience (optional, bounded)
+    //   - verificationStatus: string (create: 'unverified'; client update: unchanged or -> 'pending' from unverified/rejected/pending)
+    //   - verificationRequestedAt: timestamp|null (optional)
+    //   - verifiedTransactions, reviewCount, ratingAverage, responseRate, averageResponseMinutes, trustScore, founderEligible (server-controlled)
+    //   - createdAt: timestamp (optional, immutable)
+    //   - updatedAt: timestamp (optional)
+    //
+    // Collection: professionalVerifications/{professionalId} (Document ID == userId)
+    //   - userId: string (required, immutable, == professionalId)
+    //   - licenseNumber: string (required, 1..80 chars)
+    //   - licenseJurisdiction: string (required, 1..80 chars)
+    //   - documentPaths: list<string> (required, <= 5 items)
+    //   - submittedAt, updatedAt: timestamp (optional)
+    //
+    // Collection: proposals/{proposalId} (Deterministic ID: {propertyId}_{professionalId})
+    //   - propertyId, propertyOwnerId, professionalId, professionalName, professionalRole,
+    //     valuationMin, valuationMax, commissionPct, estimatedDays, strategy, services, status, createdAt, updatedAt
+    //
+    // Collection: transactions/{transactionId}
+    //   - propertyId, professionalId, clientId, operation, status ('pending' on client create), closedAt, evidenceNote, createdAt, updatedAt
+    //
+    // Collection: reviews/{reviewId} (Deterministic ID: tx_{transactionId}_{authorId} or prof_{professionalId}_{authorId})
+    //   - professionalId, authorId, authorName, transactionId, rating (1..5 int), comment (10..1500), verifiedTransaction, status, createdAt, updatedAt
+    //
+    // Collection: favorites/{favoriteId} (Deterministic ID: {userId}_{propertyId})
+    //   - userId, propertyId, createdAt
+    //
+    // Collection: leads/{leadId} & visits/{visitId}
+    //   - Scoped to requester, property owner, assignee, and agency members with bounded strings and query limits
+    //
+    // Server-only Collections:
+    //   - subscriptions, payments, invoices, founderEnrollments, cancellationRequests (owner read / server write)
+    //   - programState (public get / server write)
+    //   - billingWebhookEvents, aiUsage, auditLogs, adminConfig (admin read / server write)
+    // ===============================================================
+
+    // ===============================================================
+    // Core Auth & Role Helper Functions
+    // ===============================================================
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return signedIn() && request.auth.uid == userId;
+    }
+
+    function userExists() {
+      return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function hasRole(roles) {
+      return userExists() && userDoc().data.role in roles;
+    }
+
+    function isAdmin() {
+      return (
+        signedIn()
+        && request.auth.token.get('email_verified', false) == true
+        && request.auth.token.get('role', '') in ['ADMIN', 'SUPER_ADMIN']
+      ) || (
+        userExists()
+        && userDoc().data.role in ['ADMIN', 'SUPER_ADMIN']
+      );
+    }
+
+    function selfAssignableRole(role) {
+      return role in ['BUYER', 'OWNER', 'AGENT', 'AGENCY'];
+    }
+
+    // ===============================================================
+    // Relationship & Existence-Guarded Lookup Helpers
+    // ===============================================================
+
+    function isAgencyMember(agencyId) {
+      return signedIn()
+        && agencyId is string
+        && agencyId.size() > 0
+        && exists(/databases/$(database)/documents/agencies/$(agencyId))
+        && (
+          get(/databases/$(database)/documents/agencies/$(agencyId)).data.ownerId == request.auth.uid
+          || request.auth.uid in get(/databases/$(database)/documents/agencies/$(agencyId)).data.get('memberIds', [])
+        );
+    }
+
+    function propertyExists(propertyId) {
+      return propertyId is string
+        && propertyId.size() > 0
+        && exists(/databases/$(database)/documents/properties/$(propertyId));
+    }
+
+    function propertyDoc(propertyId) {
+      return get(/databases/$(database)/documents/properties/$(propertyId));
+    }
+
+    function ownsTargetProperty(propertyId) {
+      return signedIn()
+        && propertyExists(propertyId)
+        && propertyDoc(propertyId).data.ownerId == request.auth.uid;
+    }
+
+    function transactionExists(transactionId) {
+      return transactionId is string
+        && transactionId.size() > 0
+        && exists(/databases/$(database)/documents/transactions/$(transactionId));
+    }
+
+    function transactionDoc(transactionId) {
+      return get(/databases/$(database)/documents/transactions/$(transactionId));
+    }
+
+    // ===============================================================
+    // Generic Field Validation Helpers
+    // ===============================================================
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isOptionalString(data, field, minLen, maxLen) {
+      return !(field in data)
+        || data[field] == null
+        || (data[field] is string && data[field].size() >= minLen && data[field].size() <= maxLen);
+    }
+
+    function isOptionalNonEmptyUrl(data, field, maxLen) {
+      return !(field in data)
+        || data[field] == null
+        || data[field] == ''
+        || (
+          data[field] is string
+          && data[field].size() <= maxLen
+          && (data[field].matches('^https://.*') || data[field].matches('^http://.*'))
+        );
+    }
+
+    function isOptionalEmail(data, field) {
+      return !(field in data)
+        || data[field] == null
+        || data[field] == ''
+        || (
+          data[field] is string
+          && data[field].size() <= 254
+          && data[field].matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')
+        );
+    }
+
+    function isOptionalNumber(data, field, minVal, maxVal) {
+      return !(field in data)
+        || data[field] == null
+        || (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isOptionalBool(data, field) {
+      return !(field in data) || data[field] == null || data[field] is bool;
+    }
+
+    function isOptionalTimestamp(data, field) {
+      return !(field in data) || data[field] == null || data[field] is timestamp;
+    }
+
+    function proposalStatusOnlyChanged() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']);
+    }
+
+    function leadStageOnlyChanged() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stage', 'updatedAt']);
+    }
+
+    function visitStatusOnlyChanged() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']);
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update rules)
+    // ===============================================================
+
+    function isValidUserProfileFields(data) {
+      return data.email is string
+        && data.email.size() <= 254
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 120
+        && isOptionalNonEmptyUrl(data, 'photoURL', 1000)
+        && isOptionalBool(data, 'onboardingCompleted')
+        && isOptionalTimestamp(data, 'acceptedTermsAt')
+        && isOptionalTimestamp(data, 'acceptedPrivacyAt')
+        && isOptionalString(data, 'privacyVersion', 0, 40)
+        && isOptionalTimestamp(data, 'createdAt')
+        && isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidAgency(data) {
+      return data.keys().hasOnly(['ownerId', 'name', 'memberIds', 'city', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && data.ownerId.size() > 0
+        && data.ownerId.size() <= 128
+        && data.name is string
+        && data.name.size() >= 2
+        && data.name.size() <= 120
+        && data.memberIds is list
+        && data.memberIds.size() >= 1
+        && data.memberIds.size() <= 50
+        && data.ownerId in data.memberIds
+        && isOptionalString(data, 'city', 0, 80)
+        && isOptionalTimestamp(data, 'createdAt')
+        && isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidProperty(data) {
+      return data.keys().hasOnly([
+          'ownerId', 'agencyId', 'title', 'description', 'operation', 'status',
+          'currency', 'price', 'neighborhood', 'neighborhoodSlug', 'city',
+          'publicZoneLabel', 'rooms', 'bedrooms', 'bathrooms', 'areaM2',
+          'expenses', 'propertyType', 'amenities', 'acceptsAgencyProposals',
+          'imageUrls', 'propertyScore', 'propertyScoreVersion', 'verified',
+          'featured', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId.size() > 0
+        && data.ownerId.size() <= 128
+        && isOptionalString(data, 'agencyId', 0, 128)
+        && data.title is string
+        && data.title.size() >= 5
+        && data.title.size() <= 160
+        && data.description is string
+        && data.description.size() <= 4000
+        && data.operation in ['sale', 'rent', 'temporary']
+        && data.currency in ['USD', 'ARS']
+        && data.price is number
+        && data.price > 0
+        && data.price <= 10000000000
+        && data.neighborhood is string
+        && data.neighborhood.size() >= 2
+        && data.neighborhood.size() <= 80
+        && isOptionalString(data, 'neighborhoodSlug', 0, 100)
+        && data.city is string
+        && data.city.size() >= 2
+        && data.city.size() <= 80
+        && isOptionalString(data, 'publicZoneLabel', 0, 140)
+        && data.rooms is int
+        && data.rooms >= 1
+        && data.rooms <= 30
+        && data.bedrooms is int
+        && data.bedrooms >= 0
+        && data.bedrooms <= 20
+        && data.bathrooms is int
+        && data.bathrooms >= 0
+        && data.bathrooms <= 20
+        && data.areaM2 is number
+        && data.areaM2 >= 8
+        && data.areaM2 <= 50000
+        && isOptionalNumber(data, 'expenses', 0, 100000000)
+        && data.propertyType is string
+        && data.propertyType.size() >= 1
+        && data.propertyType.size() <= 60
+        && data.amenities is list
+        && data.amenities.size() <= 30
+        && data.acceptsAgencyProposals is bool
+        && data.imageUrls is list
+        && data.imageUrls.size() <= 20
+        && isOptionalNumber(data, 'propertyScore', 0, 100)
+        && isOptionalString(data, 'propertyScoreVersion', 0, 40)
+        && isOptionalBool(data, 'verified')
+        && isOptionalBool(data, 'featured')
+        && isOptionalTimestamp(data, 'createdAt')
+        && isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidPropertyPrivate(data, propertyId) {
+      return data.keys().hasOnly([
+          'ownerId', 'agencyId', 'propertyId', 'exactAddress', 'floorUnit',
+          'ownerPhone', 'ownerEmail', 'privateNotes', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId.size() > 0
+        && data.ownerId.size() <= 128
+        && isOptionalString(data, 'agencyId', 0, 128)
+        && data.propertyId == propertyId
+        && isOptionalString(data, 'exactAddress', 0, 240)
+        && isOptionalString(data, 'floorUnit', 0, 80)
+        && isOptionalString(data, 'ownerPhone', 0, 40)
+        && isOptionalEmail(data, 'ownerEmail')
+        && isOptionalString(data, 'privateNotes', 0, 2000)
+        && isOptionalTimestamp(data, 'createdAt')
+        && isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidProfessionalEditableFields(data) {
+      return data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 120
+        && data.professionalType in ['AGENT', 'AGENCY']
+        && data.bio is string
+        && data.bio.size() <= 2000
+        && data.city is string
+        && data.city.size() >= 1
+        && data.city.size() <= 80
+        && data.neighborhoods is list
+        && data.neighborhoods.size() <= 25
+        && isOptionalString(data, 'licenseNumber', 0, 80)
+        && isOptionalString(data, 'licenseJurisdiction', 0, 80)
+        && isOptionalEmail(data, 'publicEmail')
+        && isOptionalString(data, 'publicPhone', 0, 40)
+        && isOptionalNonEmptyUrl(data, 'website', 300)
+        && isOptionalNonEmptyUrl(data, 'logoUrl', 1000)
+        && isOptionalNumber(data, 'yearsExperience', 0, 80)
+        && isOptionalTimestamp(data, 'verificationRequestedAt')
+        && isOptionalTimestamp(data, 'createdAt')
+        && isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidProfessionalVerification(data) {
+      return data.keys().hasOnly([
+          'userId', 'licenseNumber', 'licenseJurisdiction',
+          'documentPaths', 'submittedAt', 'updatedAt'
+        ])
+        && data.userId is string
+        && data.userId == request.auth.uid
+        && data.licenseNumber is string
+        && data.licenseNumber.size() >= 1
+        && data.licenseNumber.size() <= 80
+        && data.licenseJurisdiction is string
+        && data.licenseJurisdiction.size() >= 1
+        && data.licenseJurisdiction.size() <= 80
+        && data.documentPaths is list
+        && data.documentPaths.size() <= 5
+        && isOptionalTimestamp(data, 'submittedAt')
+        && isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidProposal(data) {
+      return data.keys().hasOnly([
+          'propertyId', 'propertyOwnerId', 'professionalId', 'professionalName',
+          'professionalRole', 'valuationMin', 'valuationMax', 'commissionPct',
+          'estimatedDays', 'strategy', 'services', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.propertyId is string
+        && data.propertyId.size() > 0
+        && data.propertyId.size() <= 128
+        && data.propertyOwnerId is string
+        && data.propertyOwnerId.size() > 0
+        && data.propertyOwnerId.size() <= 128
+        && data.professionalId is string
+        && data.professionalId.size() > 0
+        && data.professionalId.size() <= 128
+        && data.professionalName is string
+        && data.professionalName.size() >= 1
+        && data.professionalName.size() <= 120
+        && data.professionalRole in ['AGENT', 'AGENCY']
+        && data.valuationMin is number
+        && data.valuationMax is number
+        && data.valuationMin > 0
+        && data.valuationMin <= 10000000000
+        && data.valuationMax >= data.valuationMin
+        && data.valuationMax <= 10000000000
+        && data.commissionPct is number
+        && data.commissionPct >= 0
+        && data.commissionPct <= 20
+        && data.estimatedDays is int
+        && data.estimatedDays >= 1
+        && data.estimatedDays <= 730
+        && data.strategy is string
+        && data.strategy.size() >= 10
+        && data.strategy.size() <= 2500
+        && data.services is list
+        && data.services.size() <= 20
+        && data.status in ['sent', 'accepted', 'rejected', 'withdrawn']
+        && isOptionalTimestamp(data, 'createdAt')
+        && isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidTransactionClaim(data) {
+      return data.keys().hasOnly([
+          'propertyId', 'professionalId', 'clientId', 'operation',
+          'status', 'closedAt', 'evidenceNote', 'createdAt', 'updatedAt'
+        ])
+        && data.propertyId is string
+        && data.propertyId.size() > 0
+        && data.propertyId.size() <= 128
+        && data.professionalId is string
+        && data.professionalId.size() > 0
+        && data.professionalId.size() <= 128
+        && data.clientId is string
+        && data.clientId.size() > 0
+        && data.clientId.size() <= 128
+        && data.operation in ['sale', 'rent', 'temporary']
+        && data.status == 'pending'
+        && data.closedAt is string
+        && data.closedAt.size() >= 4
+        && data.closedAt.size() <= 40
+        && isOptionalString(data, 'evidenceNote', 0, 1500)
+        && isOptionalTimestamp(data, 'createdAt')
+        && isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidReview(data) {
+      return data.keys().hasOnly([
+          'professionalId', 'authorId', 'authorName', 'transactionId',
+          'rating', 'comment', 'verifiedTransaction', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.professionalId is string
+        && data.professionalId.size() > 0
+        && data.professionalId.size() <= 128
+        && data.authorId is string
+        && data.authorId.size() > 0
+        && data.authorId.size() <= 128
+        && data.authorName is string
+        && data.authorName.size() >= 1
+        && data.authorName.size() <= 120
+        && isOptionalString(data, 'transactionId', 1, 128)
+        && data.rating is int
+        && data.rating >= 1
+        && data.rating <= 5
+        && data.comment is string
+        && data.comment.size() >= 10
+        && data.comment.size() <= 1500
+        && data.verifiedTransaction is bool
+        && data.status == 'published'
+        && isOptionalTimestamp(data, 'createdAt')
+        && isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidLead(data) {
+      return data.keys().hasOnly([
+          'propertyId', 'propertyTitle', 'ownerId', 'agencyId',
+          'requesterId', 'requesterName', 'requesterEmail', 'assigneeId',
+          'message', 'stage', 'source', 'createdAt', 'updatedAt'
+        ])
+        && data.propertyId is string
+        && data.propertyId.size() > 0
+        && data.propertyId.size() <= 128
+        && data.propertyTitle is string
+        && data.propertyTitle.size() >= 1
+        && data.propertyTitle.size() <= 160
+        && data.ownerId is string
+        && data.ownerId.size() > 0
+        && data.ownerId.size() <= 128
+        && isOptionalString(data, 'agencyId', 0, 128)
+        && data.requesterId is string
+        && data.requesterId.size() > 0
+        && data.requesterId.size() <= 128
+        && data.requesterName is string
+        && data.requesterName.size() >= 1
+        && data.requesterName.size() <= 120
+        && data.requesterEmail is string
+        && data.requesterEmail.size() <= 254
+        && data.assigneeId is string
+        && data.assigneeId.size() > 0
+        && data.assigneeId.size() <= 128
+        && data.message is string
+        && data.message.size() >= 5
+        && data.message.size() <= 2000
+        && data.stage in ['new', 'contacted', 'visit', 'negotiation', 'reservation', 'closed', 'lost']
+        && data.source in ['property_contact', 'visit_request', 'manual']
+        && isOptionalTimestamp(data, 'createdAt')
+        && isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidVisit(data) {
+      return data.keys().hasOnly([
+          'propertyId', 'propertyTitle', 'ownerId', 'agencyId',
+          'requesterId', 'requesterName', 'requesterEmail',
+          'requestedDate', 'requestedTime', 'notes', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.propertyId is string
+        && data.propertyId.size() > 0
+        && data.propertyId.size() <= 128
+        && data.propertyTitle is string
+        && data.propertyTitle.size() >= 1
+        && data.propertyTitle.size() <= 160
+        && data.ownerId is string
+        && data.ownerId.size() > 0
+        && data.ownerId.size() <= 128
+        && isOptionalString(data, 'agencyId', 0, 128)
+        && data.requesterId is string
+        && data.requesterId.size() > 0
+        && data.requesterId.size() <= 128
+        && data.requesterName is string
+        && data.requesterName.size() >= 1
+        && data.requesterName.size() <= 120
+        && data.requesterEmail is string
+        && data.requesterEmail.size() <= 254
+        && data.requestedDate is string
+        && data.requestedDate.size() >= 4
+        && data.requestedDate.size() <= 30
+        && data.requestedTime is string
+        && data.requestedTime.size() >= 1
+        && data.requestedTime.size() <= 30
+        && isOptionalString(data, 'notes', 0, 1000)
+        && data.status in ['pending', 'confirmed', 'rejected', 'completed', 'cancelled']
+        && isOptionalTimestamp(data, 'createdAt')
+        && isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    // ===============================================================
+    // 1. Users (Private PII — Owner or Admin only)
+    // ===============================================================
 
     match /users/{userId} {
-      allow read: if isOwner(userId)||isAdmin();
-      allow create: if isOwner(userId)&&selfAssignableRole(request.resource.data.role);
-      allow update: if (isOwner(userId)&&selfAssignableRole(request.resource.data.role))||isAdmin();
+      allow read: if isOwner(userId) || isAdmin();
+
+      allow create: if isOwner(userId)
+        && request.resource.data.keys().hasOnly([
+          'id', 'email', 'displayName', 'role', 'photoURL',
+          'onboardingCompleted', 'acceptedTermsAt', 'acceptedPrivacyAt',
+          'privacyVersion', 'plan', 'subscriptionStatus', 'founderStatus',
+          'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.id == userId
+        && selfAssignableRole(request.resource.data.role)
+        && isValidUserProfileFields(request.resource.data)
+        && (!('plan' in request.resource.data) || request.resource.data.plan == 'owner_free')
+        && (!('subscriptionStatus' in request.resource.data) || request.resource.data.subscriptionStatus == 'none')
+        && (!('founderStatus' in request.resource.data) || request.resource.data.founderStatus == 'none');
+
+      allow update: if isAdmin() || (
+        isOwner(userId)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'displayName', 'photoURL', 'onboardingCompleted', 'role',
+          'acceptedTermsAt', 'acceptedPrivacyAt', 'privacyVersion', 'updatedAt'
+        ])
+        && areImmutableFieldsUnchanged([
+          'id', 'email', 'createdAt', 'plan', 'subscriptionStatus',
+          'subscriptionId', 'founderStatus', 'founderCohortNumber',
+          'founderExpiresAt', 'balances', 'credits', 'agencyId',
+          'verified', 'isAdmin'
+        ])
+        && (
+          request.resource.data.role == resource.data.role
+          || (
+            resource.data.get('onboardingCompleted', false) == false
+            && selfAssignableRole(request.resource.data.role)
+            && request.resource.data.get('onboardingCompleted', false) == true
+          )
+        )
+        && isValidUserProfileFields(request.resource.data)
+      );
+
       allow delete: if isAdmin();
     }
 
-    match /professionals/{professionalId} {
-      allow read: if true;
-      allow create: if signedIn() && professionalId==request.auth.uid && request.resource.data.userId==request.auth.uid && userDoc().data.role in ['AGENT','AGENCY'] && request.resource.data.professionalType==userDoc().data.role && request.resource.data.verificationStatus=='unverified' && request.resource.data.verifiedTransactions==0 && request.resource.data.reviewCount==0 && request.resource.data.ratingAverage==null && request.resource.data.responseRate==null && request.resource.data.averageResponseMinutes==null && request.resource.data.trustScore==null;
-      allow update: if isAdmin() || (signedIn() && professionalId==request.auth.uid && resource.data.userId==request.auth.uid && request.resource.data.userId==resource.data.userId && request.resource.data.professionalType==resource.data.professionalType && professionalUserFieldsOnlyChanged() && (request.resource.data.verificationStatus==resource.data.verificationStatus || (request.resource.data.verificationStatus=='pending' && resource.data.verificationStatus in ['unverified','rejected','pending'])));
-      allow delete: if isAdmin();
-    }
+    // ===============================================================
+    // 2. Agencies (Strict tenant isolation)
+    // ===============================================================
 
-    match /properties/{propertyId} {
-      allow read: if resource.data.status=='published'||(signedIn()&&resource.data.ownerId==request.auth.uid)||isAdmin();
-      allow create: if signedIn()&&request.resource.data.ownerId==request.auth.uid;
-      allow update,delete: if (signedIn()&&resource.data.ownerId==request.auth.uid)||isAdmin();
-    }
-
-    match /proposals/{proposalId} {
-      allow create: if hasRole(['AGENT','AGENCY']) && request.resource.data.professionalId==request.auth.uid && request.resource.data.professionalName==userDoc().data.displayName && request.resource.data.professionalRole==userDoc().data.role && request.resource.data.status=='sent' && propertyDoc(request.resource.data.propertyId).data.status=='published' && propertyDoc(request.resource.data.propertyId).data.acceptsAgencyProposals==true;
-      allow read: if signedIn()&&(resource.data.professionalId==request.auth.uid||ownsTargetProperty(resource.data.propertyId)||isAdmin());
-      allow update: if isAdmin() || (signedIn()&&proposalStatusOnlyChanged()&&resource.data.professionalId==request.auth.uid&&resource.data.status=='sent'&&request.resource.data.status=='withdrawn') || (signedIn()&&proposalStatusOnlyChanged()&&ownsTargetProperty(resource.data.propertyId)&&resource.data.status=='sent'&&request.resource.data.status in ['accepted','rejected']);
-      allow delete: if isAdmin();
-    }
-
-    match /transactions/{transactionId} {
-      allow read: if signedIn() && (resource.data.clientId==request.auth.uid || resource.data.professionalId==request.auth.uid || isAdmin());
-      allow create,update,delete: if isAdmin();
-    }
-
-    match /reviews/{reviewId} {
-      allow read: if resource.data.status=='published'||isAdmin();
-      allow create: if signedIn() && request.resource.data.authorId==request.auth.uid && request.resource.data.rating>=1 && request.resource.data.rating<=5 && request.resource.data.status=='published' && (
-        request.resource.data.verifiedTransaction==false || (
-          request.resource.data.transactionId is string && transactionDoc(request.resource.data.transactionId).data.status=='verified' && transactionDoc(request.resource.data.transactionId).data.clientId==request.auth.uid && transactionDoc(request.resource.data.transactionId).data.professionalId==request.resource.data.professionalId
+    match /agencies/{agencyId} {
+      allow read: if isAdmin() || (
+        signedIn()
+        && (
+          resource.data.ownerId == request.auth.uid
+          || request.auth.uid in resource.data.get('memberIds', [])
         )
       );
-      allow update,delete: if isAdmin();
+
+      allow create: if signedIn()
+        && hasRole(['AGENCY'])
+        && request.resource.data.ownerId == request.auth.uid
+        && request.auth.uid in request.resource.data.memberIds
+        && isValidAgency(request.resource.data);
+
+      allow update: if isAdmin() || (
+        signedIn()
+        && resource.data.ownerId == request.auth.uid
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'name', 'memberIds', 'city', 'updatedAt'
+        ])
+        && isValidAgency(request.resource.data)
+      );
+
+      allow delete: if isAdmin();
     }
 
+    // ===============================================================
+    // 3. Properties (Public-safe listing only — NO exact address/PII)
+    // ===============================================================
+
+    match /properties/{propertyId} {
+      allow get: if resource.data.status == 'published'
+        || (
+          signedIn()
+          && (
+            resource.data.ownerId == request.auth.uid
+            || isAgencyMember(resource.data.get('agencyId', ''))
+          )
+        )
+        || isAdmin();
+
+      allow list: if (resource.data.status == 'published' && request.query.limit <= 50)
+        || (signedIn() && resource.data.ownerId == request.auth.uid && request.query.limit <= 100)
+        || (signedIn() && isAgencyMember(resource.data.get('agencyId', '')) && request.query.limit <= 100)
+        || isAdmin();
+
+      allow create: if signedIn()
+        && (hasRole(['OWNER', 'AGENT', 'AGENCY', 'ADMIN', 'SUPER_ADMIN']) || isAdmin())
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidProperty(request.resource.data)
+        && request.resource.data.status in ['draft', 'published']
+        && request.resource.data.get('propertyScore', null) == null
+        && request.resource.data.get('propertyScoreVersion', null) == null
+        && request.resource.data.get('verified', false) == false
+        && request.resource.data.get('featured', false) == false
+        && (
+          !('agencyId' in request.resource.data)
+          || request.resource.data.agencyId == null
+          || request.resource.data.agencyId == ''
+          || isAgencyMember(request.resource.data.agencyId)
+        );
+
+      allow update: if isAdmin() || (
+        signedIn()
+        && (
+          resource.data.ownerId == request.auth.uid
+          || isAgencyMember(resource.data.get('agencyId', ''))
+        )
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.get('agencyId', null) == resource.data.get('agencyId', null)
+        && request.resource.data.get('propertyScore', null) == resource.data.get('propertyScore', null)
+        && request.resource.data.get('propertyScoreVersion', null) == resource.data.get('propertyScoreVersion', null)
+        && request.resource.data.get('verified', false) == resource.data.get('verified', false)
+        && request.resource.data.get('featured', false) == resource.data.get('featured', false)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'title', 'description', 'operation', 'status', 'currency', 'price',
+          'neighborhood', 'neighborhoodSlug', 'city', 'publicZoneLabel',
+          'rooms', 'bedrooms', 'bathrooms', 'areaM2', 'expenses',
+          'propertyType', 'amenities', 'acceptsAgencyProposals',
+          'imageUrls', 'updatedAt'
+        ])
+        && request.resource.data.status in ['draft', 'published', 'paused', 'reserved', 'closed']
+        && isValidProperty(request.resource.data)
+      );
+
+      allow delete: if isAdmin() || (signedIn() && resource.data.ownerId == request.auth.uid);
+    }
+
+    // ===============================================================
+    // 4. Property Private Details (Exact address, phone, private notes)
+    // ===============================================================
+
+    match /propertyPrivate/{propertyId} {
+      allow read: if isAdmin() || (
+        signedIn()
+        && (
+          resource.data.ownerId == request.auth.uid
+          || isAgencyMember(resource.data.get('agencyId', ''))
+        )
+      );
+
+      allow create: if signedIn()
+        && request.resource.data.ownerId == request.auth.uid
+        && (
+          !('agencyId' in request.resource.data)
+          || request.resource.data.agencyId == null
+          || request.resource.data.agencyId == ''
+          || isAgencyMember(request.resource.data.agencyId)
+        )
+        && isValidPropertyPrivate(request.resource.data, propertyId);
+
+      allow update: if isAdmin() || (
+        signedIn()
+        && (
+          resource.data.ownerId == request.auth.uid
+          || isAgencyMember(resource.data.get('agencyId', ''))
+        )
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.propertyId == resource.data.propertyId
+        && request.resource.data.get('agencyId', null) == resource.data.get('agencyId', null)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'exactAddress', 'floorUnit', 'ownerPhone', 'ownerEmail',
+          'privateNotes', 'updatedAt'
+        ])
+        && isValidPropertyPrivate(request.resource.data, propertyId)
+      );
+
+      allow delete: if isAdmin() || (signedIn() && resource.data.ownerId == request.auth.uid);
+    }
+
+    // ===============================================================
+    // 5. Professionals (Public verified profiles)
+    // ===============================================================
+
+    match /professionals/{professionalId} {
+      allow get: if resource.data.verificationStatus == 'verified'
+        || isOwner(professionalId)
+        || isAdmin();
+
+      allow list: if (resource.data.verificationStatus == 'verified' && request.query.limit <= 50)
+        || isAdmin();
+
+      allow create: if signedIn()
+        && professionalId == request.auth.uid
+        && request.resource.data.userId == request.auth.uid
+        && hasRole(['AGENT', 'AGENCY'])
+        && request.resource.data.professionalType == userDoc().data.role
+        && request.resource.data.keys().hasOnly([
+          'userId', 'displayName', 'professionalType', 'bio', 'city',
+          'neighborhoods', 'licenseNumber', 'licenseJurisdiction',
+          'publicEmail', 'publicPhone', 'website', 'logoUrl',
+          'yearsExperience', 'verificationStatus', 'verificationRequestedAt',
+          'verifiedTransactions', 'reviewCount', 'ratingAverage',
+          'responseRate', 'averageResponseMinutes', 'trustScore',
+          'founderEligible', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.verificationStatus == 'unverified'
+        && request.resource.data.verifiedTransactions == 0
+        && request.resource.data.reviewCount == 0
+        && request.resource.data.ratingAverage == null
+        && request.resource.data.responseRate == null
+        && request.resource.data.averageResponseMinutes == null
+        && request.resource.data.trustScore == null
+        && request.resource.data.get('founderEligible', false) == false
+        && isValidProfessionalEditableFields(request.resource.data);
+
+      allow update: if isAdmin() || (
+        signedIn()
+        && professionalId == request.auth.uid
+        && resource.data.userId == request.auth.uid
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.professionalType == resource.data.professionalType
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'displayName', 'bio', 'city', 'neighborhoods', 'licenseNumber',
+          'licenseJurisdiction', 'publicEmail', 'publicPhone', 'website',
+          'logoUrl', 'yearsExperience', 'verificationStatus',
+          'verificationRequestedAt', 'updatedAt'
+        ])
+        && areImmutableFieldsUnchanged([
+          'userId', 'professionalType', 'trustScore', 'verifiedTransactions',
+          'reviewCount', 'ratingAverage', 'responseRate',
+          'averageResponseMinutes', 'verifiedAt', 'verifiedBy',
+          'plan', 'founderStatus', 'founderEligible', 'createdAt'
+        ])
+        && (
+          request.resource.data.verificationStatus == resource.data.verificationStatus
+          || (
+            request.resource.data.verificationStatus == 'pending'
+            && resource.data.verificationStatus in ['unverified', 'rejected', 'pending']
+          )
+        )
+        && isValidProfessionalEditableFields(request.resource.data)
+      );
+
+      allow delete: if isAdmin();
+    }
+
+    // ===============================================================
+    // 6. Professional Verifications (Private license/ID docs)
+    // ===============================================================
+
+    match /professionalVerifications/{professionalId} {
+      allow read: if isOwner(professionalId) || isAdmin();
+
+      allow create: if isAdmin() || (
+        isOwner(professionalId)
+        && hasRole(['AGENT', 'AGENCY'])
+        && isValidProfessionalVerification(request.resource.data)
+      );
+
+      allow update: if isAdmin() || (
+        isOwner(professionalId)
+        && hasRole(['AGENT', 'AGENCY'])
+        && request.resource.data.userId == resource.data.userId
+        && isValidProfessionalVerification(request.resource.data)
+      );
+
+      allow delete: if isAdmin();
+    }
+
+    // ===============================================================
+    // 7. Proposals (Deterministic ID: {propertyId}_{professionalId})
+    // ===============================================================
+
+    match /proposals/{proposalId} {
+      allow create: if hasRole(['AGENT', 'AGENCY'])
+        && isValidProposal(request.resource.data)
+        && proposalId == request.resource.data.propertyId + '_' + request.auth.uid
+        && request.resource.data.professionalId == request.auth.uid
+        && request.resource.data.professionalName == userDoc().data.displayName
+        && request.resource.data.professionalRole == userDoc().data.role
+        && request.resource.data.status == 'sent'
+        && propertyExists(request.resource.data.propertyId)
+        && propertyDoc(request.resource.data.propertyId).data.status == 'published'
+        && propertyDoc(request.resource.data.propertyId).data.acceptsAgencyProposals == true
+        && propertyDoc(request.resource.data.propertyId).data.ownerId != request.auth.uid
+        && request.resource.data.propertyOwnerId == propertyDoc(request.resource.data.propertyId).data.ownerId;
+
+      allow get: if signedIn() && (
+        resource.data.professionalId == request.auth.uid
+        || resource.data.propertyOwnerId == request.auth.uid
+        || ownsTargetProperty(resource.data.propertyId)
+        || isAdmin()
+      );
+
+      allow list: if (
+        signedIn()
+        && (
+          resource.data.professionalId == request.auth.uid
+          || resource.data.propertyOwnerId == request.auth.uid
+        )
+        && request.query.limit <= 100
+      ) || isAdmin();
+
+      allow update: if isAdmin()
+        || (
+          signedIn()
+          && proposalStatusOnlyChanged()
+          && isValidProposal(request.resource.data)
+          && resource.data.professionalId == request.auth.uid
+          && resource.data.status == 'sent'
+          && request.resource.data.status == 'withdrawn'
+        )
+        || (
+          signedIn()
+          && proposalStatusOnlyChanged()
+          && isValidProposal(request.resource.data)
+          && resource.data.propertyOwnerId == request.auth.uid
+          && resource.data.status == 'sent'
+          && request.resource.data.status in ['accepted', 'rejected']
+        );
+
+      allow delete: if isAdmin();
+    }
+
+    // ===============================================================
+    // 8. Transactions (Client/Professional read; pending claims only)
+    // ===============================================================
+
+    match /transactions/{transactionId} {
+      allow read: if signedIn() && (
+        resource.data.clientId == request.auth.uid
+        || resource.data.professionalId == request.auth.uid
+        || isAdmin()
+      );
+
+      allow create: if isAdmin() || (
+        signedIn()
+        && hasRole(['AGENT', 'AGENCY'])
+        && request.resource.data.professionalId == request.auth.uid
+        && request.resource.data.clientId != request.auth.uid
+        && isValidTransactionClaim(request.resource.data)
+      );
+
+      allow update, delete: if isAdmin();
+    }
+
+    // ===============================================================
+    // 9. Reviews (Deterministic ID prevents duplicates; no self-review)
+    // ===============================================================
+
+    match /reviews/{reviewId} {
+      allow get: if resource.data.status == 'published'
+        || (signedIn() && resource.data.authorId == request.auth.uid)
+        || isAdmin();
+
+      allow list: if (resource.data.status == 'published' && request.query.limit <= 50)
+        || (signedIn() && resource.data.authorId == request.auth.uid && request.query.limit <= 50)
+        || isAdmin();
+
+      allow create: if signedIn()
+        && isValidReview(request.resource.data)
+        && request.resource.data.authorId == request.auth.uid
+        && request.resource.data.professionalId != request.auth.uid
+        && (
+          (
+            request.resource.data.verifiedTransaction == true
+            && request.resource.data.transactionId is string
+            && reviewId == 'tx_' + request.resource.data.transactionId + '_' + request.auth.uid
+            && transactionExists(request.resource.data.transactionId)
+            && transactionDoc(request.resource.data.transactionId).data.status == 'verified'
+            && transactionDoc(request.resource.data.transactionId).data.clientId == request.auth.uid
+            && transactionDoc(request.resource.data.transactionId).data.professionalId == request.resource.data.professionalId
+          )
+          || (
+            request.resource.data.verifiedTransaction == false
+            && (!('transactionId' in request.resource.data) || request.resource.data.transactionId == null)
+            && reviewId == 'prof_' + request.resource.data.professionalId + '_' + request.auth.uid
+          )
+        );
+
+      allow update, delete: if isAdmin();
+    }
+
+    // ===============================================================
+    // 10. Favorites (Deterministic ID: {userId}_{propertyId})
+    // ===============================================================
+
+    match /favorites/{favoriteId} {
+      allow read: if signedIn() && resource.data.userId == request.auth.uid;
+
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['userId', 'propertyId', 'createdAt'])
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.propertyId is string
+        && request.resource.data.propertyId.size() > 0
+        && request.resource.data.propertyId.size() <= 128
+        && favoriteId == request.auth.uid + '_' + request.resource.data.propertyId
+        && isOptionalTimestamp(request.resource.data, 'createdAt')
+        && propertyExists(request.resource.data.propertyId)
+        && propertyDoc(request.resource.data.propertyId).data.status == 'published';
+
+      allow update: if false;
+
+      allow delete: if signedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    // ===============================================================
+    // 11. Leads & Visits (CRM with agency isolation & query limits)
+    // ===============================================================
+
     match /leads/{leadId} {
-      allow create: if signedIn()&&request.resource.data.requesterId==request.auth.uid&&request.resource.data.ownerId==propertyDoc(request.resource.data.propertyId).data.ownerId&&request.resource.data.assigneeId==propertyDoc(request.resource.data.propertyId).data.ownerId&&propertyDoc(request.resource.data.propertyId).data.status=='published'&&request.resource.data.stage in ['new','visit'];
-      allow read: if signedIn()&&(resource.data.requesterId==request.auth.uid||resource.data.ownerId==request.auth.uid||resource.data.assigneeId==request.auth.uid||isAdmin());
-      allow update: if isAdmin()||(signedIn()&&leadStageOnlyChanged()&&(resource.data.ownerId==request.auth.uid||resource.data.assigneeId==request.auth.uid)&&request.resource.data.stage in ['new','contacted','visit','negotiation','reservation','closed','lost']);
+      allow create: if signedIn()
+        && isValidLead(request.resource.data)
+        && request.resource.data.requesterId == request.auth.uid
+        && propertyExists(request.resource.data.propertyId)
+        && propertyDoc(request.resource.data.propertyId).data.status == 'published'
+        && request.resource.data.ownerId == propertyDoc(request.resource.data.propertyId).data.ownerId
+        && request.resource.data.assigneeId == propertyDoc(request.resource.data.propertyId).data.ownerId
+        && (
+          !('agencyId' in request.resource.data)
+          || request.resource.data.agencyId == null
+          || request.resource.data.agencyId == propertyDoc(request.resource.data.propertyId).data.get('agencyId', null)
+        )
+        && request.resource.data.stage in ['new', 'visit'];
+
+      allow get: if signedIn() && (
+        resource.data.requesterId == request.auth.uid
+        || resource.data.ownerId == request.auth.uid
+        || resource.data.assigneeId == request.auth.uid
+        || isAgencyMember(resource.data.get('agencyId', ''))
+        || isAdmin()
+      );
+
+      allow list: if (
+        signedIn()
+        && (
+          resource.data.requesterId == request.auth.uid
+          || resource.data.ownerId == request.auth.uid
+          || resource.data.assigneeId == request.auth.uid
+          || isAgencyMember(resource.data.get('agencyId', ''))
+        )
+        && request.query.limit <= 100
+      ) || isAdmin();
+
+      allow update: if isAdmin() || (
+        signedIn()
+        && leadStageOnlyChanged()
+        && isValidLead(request.resource.data)
+        && (
+          resource.data.ownerId == request.auth.uid
+          || resource.data.assigneeId == request.auth.uid
+          || isAgencyMember(resource.data.get('agencyId', ''))
+        )
+        && request.resource.data.stage in ['new', 'contacted', 'visit', 'negotiation', 'reservation', 'closed', 'lost']
+      );
+
       allow delete: if isAdmin();
     }
 
     match /visits/{visitId} {
-      allow create: if signedIn()&&request.resource.data.requesterId==request.auth.uid&&request.resource.data.ownerId==propertyDoc(request.resource.data.propertyId).data.ownerId&&propertyDoc(request.resource.data.propertyId).data.status=='published'&&request.resource.data.status=='pending';
-      allow read: if signedIn()&&(resource.data.requesterId==request.auth.uid||resource.data.ownerId==request.auth.uid||isAdmin());
-      allow update: if isAdmin()||(signedIn()&&visitStatusOnlyChanged()&&resource.data.ownerId==request.auth.uid&&request.resource.data.status in ['confirmed','rejected','completed'])||(signedIn()&&visitStatusOnlyChanged()&&resource.data.requesterId==request.auth.uid&&request.resource.data.status=='cancelled');
+      allow create: if signedIn()
+        && isValidVisit(request.resource.data)
+        && request.resource.data.requesterId == request.auth.uid
+        && propertyExists(request.resource.data.propertyId)
+        && propertyDoc(request.resource.data.propertyId).data.status == 'published'
+        && request.resource.data.ownerId == propertyDoc(request.resource.data.propertyId).data.ownerId
+        && (
+          !('agencyId' in request.resource.data)
+          || request.resource.data.agencyId == null
+          || request.resource.data.agencyId == propertyDoc(request.resource.data.propertyId).data.get('agencyId', null)
+        )
+        && request.resource.data.status == 'pending';
+
+      allow get: if signedIn() && (
+        resource.data.requesterId == request.auth.uid
+        || resource.data.ownerId == request.auth.uid
+        || isAgencyMember(resource.data.get('agencyId', ''))
+        || isAdmin()
+      );
+
+      allow list: if (
+        signedIn()
+        && (
+          resource.data.requesterId == request.auth.uid
+          || resource.data.ownerId == request.auth.uid
+          || isAgencyMember(resource.data.get('agencyId', ''))
+        )
+        && request.query.limit <= 100
+      ) || isAdmin();
+
+      allow update: if isAdmin()
+        || (
+          signedIn()
+          && visitStatusOnlyChanged()
+          && isValidVisit(request.resource.data)
+          && (
+            resource.data.ownerId == request.auth.uid
+            || isAgencyMember(resource.data.get('agencyId', ''))
+          )
+          && request.resource.data.status in ['confirmed', 'rejected', 'completed']
+        )
+        || (
+          signedIn()
+          && visitStatusOnlyChanged()
+          && isValidVisit(request.resource.data)
+          && resource.data.requesterId == request.auth.uid
+          && resource.data.status in ['pending', 'confirmed']
+          && request.resource.data.status == 'cancelled'
+        );
+
       allow delete: if isAdmin();
     }
 
-    match /auditLogs/{logId} { allow read: if isAdmin(); allow write: if false; }
-    match /{document=**} { allow read,write: if false; }
+    // ===============================================================
+    // 12. Server-Only Billing, Founders, AI Usage, Audit & Admin Config
+    // ===============================================================
+
+    match /subscriptions/{subId} {
+      allow get: if (signedIn() && resource.data.userId == request.auth.uid) || isAdmin();
+      allow list: if (signedIn() && resource.data.userId == request.auth.uid && request.query.limit <= 50) || isAdmin();
+      allow write: if false;
+    }
+
+    match /payments/{payId} {
+      allow get: if (signedIn() && resource.data.userId == request.auth.uid) || isAdmin();
+      allow list: if (signedIn() && resource.data.userId == request.auth.uid && request.query.limit <= 50) || isAdmin();
+      allow write: if false;
+    }
+
+    match /invoices/{invId} {
+      allow get: if (signedIn() && resource.data.userId == request.auth.uid) || isAdmin();
+      allow list: if (signedIn() && resource.data.userId == request.auth.uid && request.query.limit <= 50) || isAdmin();
+      allow write: if false;
+    }
+
+    match /founderEnrollments/{uid} {
+      allow get: if isOwner(uid) || (signedIn() && resource != null && resource.data.userId == request.auth.uid) || isAdmin();
+      allow list: if (signedIn() && resource.data.userId == request.auth.uid && request.query.limit <= 50) || isAdmin();
+      allow write: if false;
+    }
+
+    match /cancellationRequests/{reqId} {
+      allow get: if (signedIn() && resource.data.userId == request.auth.uid) || isAdmin();
+      allow list: if (signedIn() && resource.data.userId == request.auth.uid && request.query.limit <= 50) || isAdmin();
+      allow write: if false;
+    }
+
+    match /programState/{docId} {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    match /billingWebhookEvents/{eventId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /aiUsage/{usageId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /auditLogs/{logId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /adminConfig/{docId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // ===============================================================
+    // Default Deny Catch-All
+    // ===============================================================
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
   }
 }
