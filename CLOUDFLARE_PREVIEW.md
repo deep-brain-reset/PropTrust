@@ -4,7 +4,7 @@
 - En `main` (`2c9bba4`) existía `public/_redirects` con la regla `/* /index.html 200`.
 - En Cloudflare Pages, el fallback de SPA funciona **automáticamente** cuando el directorio `dist/` no contiene un archivo `404.html`.
 - Al incluir `/* /index.html 200` en `public/_redirects`, Cloudflare/Wrangler rechaza el despliegue con el **error `100324`** (bucle infinito de redirección SPA).
-- Además, en la cuenta Cloudflare de desarrollo de Marcelo (`Willabovefear@gmail.com's Account`) existe un Worker placeholder llamado `proptrust` que **no debe usarse** como aplicación pública ni transferirse como cuenta completa.
+- Además, en la cuenta Cloudflare de desarrollo de Marcelo existe un Worker placeholder llamado `proptrust` que **no debe usarse** como aplicación pública ni transferirse como cuenta completa.
 
 ## Decisión recomendada
 1. **Conservar el despliegue del frontend como Cloudflare Pages** (capa gratuita, US$0/mes, ancho de banda ilimitado, HTTPS automático y previews aislados por rama).

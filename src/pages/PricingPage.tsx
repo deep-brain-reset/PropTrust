@@ -124,8 +124,9 @@ export function PricingPage() {
       </div>
 
       <div className="notice warning">
-        <b>Modo de cobros:</b> {modeLabel}. Ningún plan se concede por redirección de checkout; toda activación requiere
-        validación de servidor y webhook firmado de Mercado Pago.
+        <b>Modo de cobros:</b> {modeLabel}. Los precios en ARS mostrados son <b>provisionales</b> hasta la aprobación
+        comercial final del titular (Martín). Ningún plan se concede por redirección de checkout; toda activación
+        requiere validación de servidor y webhook firmado de Mercado Pago.
       </div>
       {error && <div className="notice error">{error}</div>}
       {notice && (
