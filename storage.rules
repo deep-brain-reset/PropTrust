@@ -1,20 +1,79 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    function signedIn() { return request.auth != null; }
-
-    match /properties/{userId}/{propertyId}/{fileName} {
-      allow read: if true;
-      allow write: if signedIn() && request.auth.uid == userId && request.resource.size < 12 * 1024 * 1024 && request.resource.contentType.matches('image/.*');
+    function signedIn() {
+      return request.auth != null;
     }
 
+    function isAdmin() {
+      return signedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.role in ['ADMIN', 'SUPER_ADMIN'];
+    }
+
+    function isSafeRasterImage() {
+      // Excludes image/svg+xml to prevent stored XSS via uploaded images.
+      return request.resource != null
+        && request.resource.contentType.matches('image/(jpeg|jpg|png|webp|avif)');
+    }
+
+    function isVerificationDocument() {
+      return request.resource != null
+        && (
+          request.resource.contentType.matches('image/(jpeg|jpg|png|webp)')
+          || request.resource.contentType == 'application/pdf'
+        );
+    }
+
+    // Public images for PUBLISHED properties only.
+    match /properties/public/{userId}/{propertyId}/{fileName} {
+      allow read: if true;
+      allow write: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && isSafeRasterImage();
+      allow delete: if signedIn() && (request.auth.uid == userId || isAdmin());
+    }
+
+    // Private images for DRAFT/paused/unlisted properties — NEVER publicly readable.
+    match /properties/drafts/{userId}/{propertyId}/{fileName} {
+      allow read: if signedIn() && (request.auth.uid == userId || isAdmin());
+      allow write: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && isSafeRasterImage();
+      allow delete: if signedIn() && (request.auth.uid == userId || isAdmin());
+    }
+
+    // Legacy path locked down to owner + admin read only so old draft images are not publicly exposed.
+    match /properties/{userId}/{propertyId}/{fileName} {
+      allow read: if signedIn() && (request.auth.uid == userId || isAdmin());
+      allow write: if false;
+      allow delete: if signedIn() && (request.auth.uid == userId || isAdmin());
+    }
+
+    // Professional public logos/avatars (safe raster images only, <= 5 MB).
     match /profiles/{userId}/{fileName} {
       allow read: if true;
-      allow write: if signedIn() && request.auth.uid == userId && request.resource.size < 5 * 1024 * 1024 && request.resource.contentType.matches('image/.*');
+      allow write: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && isSafeRasterImage();
+      allow delete: if signedIn() && (request.auth.uid == userId || isAdmin());
     }
 
+    // Private matrícula, ID, and verification documents — readable ONLY by owner and verified Admin.
     match /verifications/{userId}/{fileName} {
-      allow read, write: if signedIn() && request.auth.uid == userId;
+      allow read: if signedIn() && (request.auth.uid == userId || isAdmin());
+      allow write: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && isVerificationDocument();
+      allow delete: if signedIn() && (request.auth.uid == userId || isAdmin());
     }
 
     match /{allPaths=**} {

@@ -5,21 +5,40 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
-    "preview": "vite preview"
+    "dev:api": "tsx server/index.ts",
+    "generate:sitemap": "node scripts/generate-sitemap.mjs",
+    "build": "node scripts/generate-sitemap.mjs && tsc -b && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:unit": "vitest run tests/unit",
+    "test:rules": "vitest run tests/rules",
+    "test:billing": "vitest run tests/integration",
+    "emulators": "npx -y firebase-tools@14 emulators:start --project demo-proptrust"
   },
   "dependencies": {
+    "cors": "^2.8.6",
+    "express": "^5.3.0",
     "firebase": "^12.2.1",
+    "firebase-admin": "^14.7.0",
     "lucide-react": "^0.468.0",
     "react": "^19.1.1",
     "react-dom": "^19.1.1",
     "react-router-dom": "^7.8.2"
   },
   "devDependencies": {
+    "@firebase/rules-unit-testing": "^5.0.2",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.12",
     "@types/react": "^19.1.12",
     "@types/react-dom": "^19.1.9",
+    "@types/supertest": "^7.2.1",
     "@vitejs/plugin-react": "^5.0.2",
+    "playwright-core": "^1.66.1",
+    "supertest": "^7.3.2",
+    "tsx": "^4.23.16",
     "typescript": "^5.9.2",
-    "vite": "^7.1.5"
+    "vite": "^7.1.5",
+    "vitest": "^5.1.2"
   }
 }
